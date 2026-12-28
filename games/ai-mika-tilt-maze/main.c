@@ -104,16 +104,30 @@ static const uint16_t diff_vmax[3] = { 560u, 680u, 800u };
 static const uint16_t diff_time[3] = { 70u, 60u, 50u };
 static const char *const diff_name[3] = { "EASY", "NORMAL", "HARD" };
 
-/*------- IMU axis map: sensor X/Y -> screen X/Y -----------------------------
- * If the ball rolls the wrong way on the board, fix it with these three
- * switches (no other code changes) and check on HELP -> page 3 (TILT TEST).
+/*------- IMU axis map: board rotation -> screen tilt ------------------------
+ * Tilt is the ROTATION of the board relative to the pose it was zeroed in,
+ * not the raw change of ax/ay.  With g0 = gravity at zero and g = gravity
+ * now (both in the chip frame, which is right-handed with +Z into the screen):
+ *
+ *     s = (g x g0) / (|g| * |g0|)  ->  sin(angle) about each board axis
+ *
+ * s_x is the pitch about the screen's horizontal axis (up/down, + = top
+ * towards the player -> ball rolls down), s_z the roll about the viewing
+ * axis (left/right, + = right edge down).  Both are sines of the real tilt
+ * angle, so the gain is the same whichever way the board is held.  The old
+ * "ax - ax0 / ay - ay0" form read the in-plane gravity change instead: when
+ * the screen is held near upright, pitching only moves gravity into Z, so
+ * vertical gain fell as sin^2, "down" was capped at g*(1-cos(recline)) and
+ * even reversed past vertical.  Values below are Q10 (1024 = 1.0 sine).
+ *
+ * If the ball rolls the wrong way, fix it with these switches (no other
+ * code changes) and check HELP -> page 3 (TILT TEST).
  * Default assumes U13's +X points to screen right and +Y to screen bottom. */
 #define TILT_SWAP_XY   0
 #define TILT_SIGN_X   1      /* verified on hardware: tilt right -> roll right */
 #define TILT_SIGN_Y   1
-#define TILT_FULL      700   /* raw delta (LSB, +-16 g range) = full deflection
-                              * (~20 deg: a comfortable wrist tilt is enough)  */
-#define TILT_DEAD       35   /* dead zone around the calibrated flat reading   */
+#define TILT_FULL      350   /* Q10 sine = full deflection (1024*sin20 = 350)   */
+#define TILT_DEAD       18   /* Q10 dead zone (~1 deg, same as the old 35 LSB)  */
 
 /*------- Types & state -------*/
 typedef enum {
@@ -209,8 +223,12 @@ static uint8_t  exit_cx, exit_cy, start_cx, start_cy;
 static int16_t  bx, by, vx, vy;
 static uint16_t time_total_ms, time_left_ms;
 
-/* tilt */
-static int16_t  acc_zero_x, acc_zero_y;  /* raw ax/ay while the board was flat */
+/* tilt: zero gravity vector (raw LSB), its Q10 unit direction and the two
+ * divisors that turn (g x g0) into Q10 sines of roll / pitch */
+static int16_t  acc_zero_x, acc_zero_y, acc_zero_z;
+static int16_t  acc_unit_x, acc_unit_y, acc_unit_z;
+static int16_t  acc_zero_g;     /* |g| at zero, LSB */
+static int16_t  acc_zero_gxy;   /* roll divisor: (ax0^2+ay0^2)/|g|, clamped */
 
 /* light sensor / gates */
 static uint8_t  opt_ok;         /* 1 = RPR-0521RS answered at 0x38 */
@@ -224,7 +242,7 @@ static uint16_t anim_next;      /* next animation redraw */
 static uint16_t title_t0;
 static uint16_t ready_deadline, ready_next_sample;
 static uint8_t  rd_phase, rd_count;
-static int32_t  cal_sx, cal_sy;
+static int32_t  cal_sx, cal_sy, cal_sz;
 static uint16_t cal_n;
 static uint16_t next_frame;
 static uint16_t motor_until;
@@ -675,43 +693,84 @@ static void draw_exit(uint8_t cx, uint8_t cy, uint8_t open, uint8_t phase)
 
 /*------- Sensor layer: tilt -------*/
 
+/* integer square root (floor), used once per zeroing */
+static int16_t tilt_isqrt(uint32_t v)
+{
+    uint32_t r = 0, bit = 1UL << 30;
+
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else              r >>= 1;
+        bit >>= 2;
+    }
+    return (int16_t)r;
+}
+
+/* Capture the attitude the player holds the board in (the gravity vector in
+ * the chip frame) and pre-compute its direction; tilt_read() reports the
+ * board's rotation relative to this pose.  Call with the raw ax/ay/az. */
+static void tilt_set_zero(int16_t ax, int16_t ay, int16_t az)
+{
+    int32_t m = (int32_t)ax * ax + (int32_t)ay * ay + (int32_t)az * az;
+    int32_t gxy;
+    int16_t g = tilt_isqrt((uint32_t)m);
+
+    if (g < 256) g = 256;           /* dead sensor: keep the divisors sane */
+    acc_zero_x = ax; acc_zero_y = ay; acc_zero_z = az;
+    acc_zero_g = g;
+    acc_unit_x = (int16_t)(((int32_t)ax * 1024L) / g);
+    acc_unit_y = (int16_t)(((int32_t)ay * 1024L) / g);
+    acc_unit_z = (int16_t)(((int32_t)az * 1024L) / g);
+    /* roll about the viewing axis only has |g_xy| = g*cos(recline) to work
+     * with; dividing by (|g_xy|^2/g) keeps its angular gain exact, clamped at
+     * g/2 so a board lying almost flat does not amplify noise into a roll */
+    gxy = (int32_t)(((int32_t)ax * ax + (int32_t)ay * ay) / g);
+    if (gxy < (int32_t)g / 2) gxy = (int32_t)g / 2;
+    acc_zero_gxy = (int16_t)gxy;
+}
+
 static uint8_t tilt_read(int16_t *tx, int16_t *ty, int16_t *rax, int16_t *ray)
 {
     int16_t ax, ay, az;
-    int32_t dx, dy;
+    int32_t sx, sz, t;
 
     if (!QMI8658B_ReadAccel(&ax, &ay, &az)) return 0u;
     if (rax) *rax = ax;
     if (ray) *ray = ay;
 
+    /* s = (g x g0): the board's rotation vector relative to zero.  The unit
+     * vector is Q10 and g raw, so both results are Q10 sines of the real
+     * angles: sx = pitch (+ = down), sz = roll (+ = right). */
+    sx = ((int32_t)ay * acc_unit_z - (int32_t)az * acc_unit_y) / (int32_t)acc_zero_g;
+    sz = ((int32_t)ax * acc_unit_y - (int32_t)ay * acc_unit_x) / (int32_t)acc_zero_gxy;
+
+    if (sx > TILT_DEAD)       sx -= TILT_DEAD;
+    else if (sx < -TILT_DEAD) sx += TILT_DEAD;
+    else                      sx = 0;
+    if (sz > TILT_DEAD)       sz -= TILT_DEAD;
+    else if (sz < -TILT_DEAD) sz += TILT_DEAD;
+    else                      sz = 0;
+
+    t = (sz * 256L) / TILT_FULL;    /* roll -> screen x */
+    if (t > 256) t = 256; else if (t < -256) t = -256;
+    *tx = (int16_t)t;
+    t = (sx * 256L) / TILT_FULL;    /* pitch -> screen y */
+    if (t > 256) t = 256; else if (t < -256) t = -256;
+    *ty = (int16_t)t;
 #if TILT_SWAP_XY
-    dx = (int32_t)ay - (int32_t)acc_zero_y;
-    dy = (int32_t)ax - (int32_t)acc_zero_x;
-#else
-    dx = (int32_t)ax - (int32_t)acc_zero_x;
-    dy = (int32_t)ay - (int32_t)acc_zero_y;
+    {
+        int16_t tmp = *tx;
+        *tx = *ty;
+        *ty = tmp;
+    }
 #endif
 #if TILT_SIGN_X < 0
-    dx = -dx;
+    *tx = (int16_t)(-*tx);
 #endif
 #if TILT_SIGN_Y < 0
-    dy = -dy;
+    *ty = (int16_t)(-*ty);
 #endif
-
-    if (dx > TILT_DEAD)       dx -= TILT_DEAD;
-    else if (dx < -TILT_DEAD) dx += TILT_DEAD;
-    else                      dx = 0;
-    if (dy > TILT_DEAD)       dy -= TILT_DEAD;
-    else if (dy < -TILT_DEAD) dy += TILT_DEAD;
-    else                      dy = 0;
-
-    dx = (dx * 256L) / TILT_FULL;
-    dy = (dy * 256L) / TILT_FULL;
-    if (dx > 256) dx = 256; else if (dx < -256) dx = -256;
-    if (dy > 256) dy = 256; else if (dy < -256) dy = -256;
-
-    *tx = (int16_t)dx;
-    *ty = (int16_t)dy;
     return 1u;
 }
 
@@ -1266,7 +1325,7 @@ static void draw_ready(void)
     if (rd_phase == 0u) {
         uint8_t ph = (uint8_t)((ms_now() >> 7) % 3UL);
 
-        px_text_c(29u, "HOLD FLAT", 2u, 0u);    /* y = 29..42 */
+        px_text_c(29u, "HOLD STILL", 2u, 0u);   /* y = 29..42: zero = this pose */
         for (i = 0; i < 3u; i++) {
             uint8_t dx = (uint8_t)(52u + i * 12u);
 
@@ -1484,6 +1543,7 @@ static void enter_ready(void)
     rd_count = 3u;
     cal_sx = 0;
     cal_sy = 0;
+    cal_sz = 0;
     cal_n = 0u;
     opt_reset();
     beep(TONE_MID, 18);
@@ -1711,7 +1771,7 @@ void main(void)
     gems_total = 0;
     gems_left = 0;
     bx = 0; by = 0; vx = 0; vy = 0;
-    acc_zero_x = 0; acc_zero_y = 0;
+    tilt_set_zero(0, 2048, 0);
     motor_on = 0;
     opt_ok = 0u;
     shade = 0u;
@@ -1759,7 +1819,7 @@ void main(void)
     if (QMI8658B_Init() != 0u) {
         /* one quick reading as a provisional zero; READY re-calibrates */
         int16_t ax, ay, az;
-        if (QMI8658B_ReadAccel(&ax, &ay, &az)) { acc_zero_x = ax; acc_zero_y = ay; }
+        if (QMI8658B_ReadAccel(&ax, &ay, &az)) tilt_set_zero(ax, ay, az);
     }
     opt_ok = 0u;
     if (RPR0521RS_Init() != 0u) opt_ok = 1u;
@@ -1935,8 +1995,7 @@ void main(void)
                     } else if (pause_sel == 2u) {           /* Re-zero tilt */
                         int16_t ax, ay, az;
                         if (QMI8658B_ReadAccel(&ax, &ay, &az)) {
-                            acc_zero_x = ax;
-                            acc_zero_y = ay;
+                            tilt_set_zero(ax, ay, az);
                         }
                         vx = 0; vy = 0;
                         beep(TONE_HI, 25);
@@ -2007,6 +2066,7 @@ void main(void)
                     if (QMI8658B_ReadAccel(&ax, &ay, &az)) {
                         cal_sx += ax;
                         cal_sy += ay;
+                        cal_sz += az;
                         cal_n++;
                     }
                     redraw = 1u;                    /* animated dots */
@@ -2015,8 +2075,9 @@ void main(void)
             }
             if (rd_phase == 0u) {
                 if ((int16_t)(now - ready_deadline) >= 0 && cal_n > 0u) {
-                    acc_zero_x = (int16_t)(cal_sx / (int32_t)cal_n);
-                    acc_zero_y = (int16_t)(cal_sy / (int32_t)cal_n);
+                    tilt_set_zero((int16_t)(cal_sx / (int32_t)cal_n),
+                                  (int16_t)(cal_sy / (int32_t)cal_n),
+                                  (int16_t)(cal_sz / (int32_t)cal_n));
                     rd_phase = 1u;
                     rd_count = 3u;
                     beep(TONE_HI, 20);
