@@ -1,0 +1,22 @@
+{
+    "version": 6,
+    "configurePresets": [
+        {
+            "name": "default",
+            "displayName": "PIC18F27Q10 / XC8 v4.00 (Ninja)",
+            "binaryDir": "${sourceDir}/_build/WXM_Demo/default",
+            "generator": "Ninja",
+            "toolchainFile": "${sourceDir}/cmake/WXM_Demo/default/.generated/toolchain.cmake",
+            "cacheVariables": {
+                "CMAKE_USER_MAKE_RULES_OVERRIDE": {
+                    "type": "FILEPATH",
+                    "value": "${sourceDir}/cmake/WXM_Demo/default/.generated/overrides.cmake"
+                },
+                "CMAKE_EXPORT_COMPILE_COMMANDS": {
+                    "type": "BOOL",
+                    "value": "ON"
+                }
+            }
+        }
+    ]
+}

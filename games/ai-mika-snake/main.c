@@ -5,12 +5,20 @@
  *
  * Display : 128x64 SSD1315 OLED on I2C (0x3C), RC3=SCL, RC4=SDA, RC5=RESET
  * Input   : 5-way joystick  UP=RA7  DOWN=RA6  LEFT=RC1  RIGHT=RC0  OK=RB4
- *           RA1 = KEY_NEXT, used as the right softkey (Back)
+ *           RA1 = KEY_NEXT, used as the right softkey (Back).  Turns are
+ *           queued (two deep) and validated against the previous turn, so a
+ *           quick "up then left" between two steps is not dropped.
  * Sound   : speaker SP2 through U3 (CN34152A) — PWM3 on RA3 -> R16 1k ->
  *           U3 VIN -> VOUTA (pin 7) -> C43 10uF -> SP2. VOUTB (pin 5) stays
  *           open: X5 and C44 are removed, so only the VOUTA leg is used.
  *           Duty is kept at 5 % (same as the factory self-test) and every
  *           note is short, to keep the previously overheated U3 cool.
+ * Motor   : vibration motor M1 on RB5 -> R49 -> Q4 (plain GPIO gate, motor runs
+ *           while RB5 is high).  Pulses are timed by the main loop, never by
+ *           delay_ms(), so a buzz cannot stall the game: a tap on every menu
+ *           key, 18 ms when eating, 60 ms on a level-up, a 190 ms crash buzz
+ *           when hitting a wall or biting itself, and two celebration pulses
+ *           on a new record.
  * LED     : RA4 heartbeat (1 s toggle)
  * Storage : CN24C128 EEPROM (0x50), one high score per difficulty at
  *           0x0100 + slot*4: lo, hi, 0xA5^lo^hi (slot 0=EASY 1=NORMAL 2=HARD)
@@ -108,7 +116,8 @@ static uint8_t  body[MAX_LEN];      /* ring buffer of packed cells: row*COLS+col
 static uint8_t  head_idx, tail_idx;
 static uint8_t  snake_len;
 static uint8_t  food;               /* packed cell of the food dot */
-static dir_t    cur_dir, next_dir;
+static dir_t    cur_dir, next_dir, queued_dir;
+static uint8_t  queued_valid;       /* a second turn is waiting behind next_dir */
 static page_t   page;
 static diff_t   difficulty = DIFF_NORMAL;
 
@@ -127,6 +136,10 @@ static uint16_t ready_deadline;
 static uint16_t next_step;          /* tick deadline of the next snake step */
 static uint16_t level_banner_until; /* tick deadline of the LEVEL toast (0.5 s) */
 static uint8_t  banner_on;          /* 1 = draw the LEVEL toast (never compare 0!) */
+
+static uint8_t  motor_on;           /* motor currently energised */
+static uint8_t  motor_pulses;       /* pulses left after the current one */
+static uint16_t motor_on_ms, motor_off_ms, motor_deadline;
 
 /*------- System tick (same measured Timer0 scheme as the factory demo) -------*/
 
@@ -257,6 +270,67 @@ static void beep(uint8_t tone, uint16_t ms)
     PWM3_Self_Start();
     delay_ms(ms);                     /* software delay: keeps keys/ticks alive */
     PWM3_Self_Stop();                 /* PWM3 off, RA3 back to a driven low */
+}
+
+/*------- Vibration motor (RB5 -> R49 -> Q4): non-blocking haptic pulses -------*/
+
+static void motor_pulse(uint16_t ms)
+{
+    motor_pulses   = 0u;
+    Motor_On();
+    motor_on       = 1u;
+    motor_deadline = (uint16_t)(tick_now() + ms_to_ticks(ms));
+}
+
+static void motor_pattern(uint8_t pulses, uint16_t on_ms, uint16_t off_ms)
+{
+    motor_on_ms    = on_ms;
+    motor_off_ms   = off_ms;
+    Motor_On();
+    motor_on       = 1u;
+    motor_pulses   = (uint8_t)(pulses > 0u ? (uint8_t)(pulses - 1u) : 0u);
+    motor_deadline = (uint16_t)(tick_now() + ms_to_ticks(on_ms));
+}
+
+static void motor_stop(void)
+{
+    Motor_Off();
+    motor_on     = 0u;
+    motor_pulses = 0u;
+}
+
+/* Called from the main loop with a fresh tick; drives the on/off edges. */
+static void motor_poll(uint16_t now)
+{
+    if ((int16_t)(now - motor_deadline) < 0) return;
+
+    if (motor_on) {
+        Motor_Off();
+        motor_on = 0u;
+        if (motor_pulses) motor_deadline = (uint16_t)(now + ms_to_ticks(motor_off_ms));
+    } else if (motor_pulses) {
+        Motor_On();
+        motor_on = 1u;
+        motor_pulses--;
+        motor_deadline = (uint16_t)(now + ms_to_ticks(motor_on_ms));
+    }
+}
+
+/* Every menu beep doubles as a short haptic tap (Nokia key-click feel). */
+static void click(uint16_t ms)
+{
+    beep(TONE_MID, ms);
+    motor_pulse((uint16_t)(ms + 4u));
+}
+
+/* 1 if "to" is a legal turn from "from" (anything but a 180 degree reversal) */
+static uint8_t dir_ok(dir_t from, dir_t to)
+{
+    if (from == DIR_UP    && to == DIR_DOWN)  return 0u;
+    if (from == DIR_DOWN  && to == DIR_UP)    return 0u;
+    if (from == DIR_LEFT  && to == DIR_RIGHT) return 0u;
+    if (from == DIR_RIGHT && to == DIR_LEFT)  return 0u;
+    return 1u;
 }
 
 /*------- Pseudo random -------*/
@@ -607,6 +681,22 @@ static void draw_over(void)
     draw_softkeys("New Game", "Menu");
 }
 
+/* Crash feedback: blink the head cell twice before the result page appears. */
+static void death_flash(void)
+{
+    uint8_t x, y, i, pos = body[head_idx];
+
+    cell_xy(pos, &x, &y);
+    for (i = 0; i < 2u; i++) {
+        OLED_InvertRect((uint8_t)(x - 1u), (uint8_t)(y - 1u), 9u, 9u);
+        OLED_Flush();
+        delay_ms(70);
+        OLED_InvertRect((uint8_t)(x - 1u), (uint8_t)(y - 1u), 9u, 9u);
+        OLED_Flush();
+        delay_ms(50);
+    }
+}
+
 /*------- Game logic -------*/
 
 static uint8_t cell_occupied(uint8_t pos)
@@ -653,7 +743,8 @@ static void enter_main(void)
 {
     page     = PG_MAIN;
     main_sel = 0;
-    beep(TONE_MID, 12);
+    motor_stop();
+    click(12);
 }
 
 static void enter_ready(void)
@@ -670,7 +761,9 @@ static void enter_ready(void)
     page         = PG_READY;
     ready_count  = 3;
     banner_on    = 0;
-    beep(TONE_MID, 20);
+    queued_valid = 0;
+    motor_stop();
+    click(20);
     ready_deadline = (uint16_t)(tick_now() + ms_to_ticks(700u));
 }
 
@@ -686,10 +779,11 @@ static void start_game(void)
     head_idx = 2;
     snake_len = 3;
 
-    cur_dir  = DIR_RIGHT;
-    next_dir = DIR_RIGHT;
-    page     = PG_PLAY;
-    banner_on = 0;                  /* must be a flag: 0 is not a valid deadline */
+    cur_dir      = DIR_RIGHT;
+    next_dir     = DIR_RIGHT;
+    queued_valid = 0;
+    page         = PG_PLAY;
+    banner_on    = 0;               /* must be a flag: 0 is not a valid deadline */
 
     rng_seed();
     place_food();
@@ -697,7 +791,8 @@ static void start_game(void)
     next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
 }
 
-/* Returns: 0 = moved, 1 = ate, 2 = game over, 3 = board filled (win) */
+/* Returns: 0 = moved, 1 = ate, 2 = hit a wall, 3 = board filled (win),
+ *          4 = bit itself */
 static uint8_t snake_step(void)
 {
     uint8_t hc, hr, nc, nr, npos, idx, i, ate;
@@ -709,6 +804,10 @@ static uint8_t snake_step(void)
     hr = (uint8_t)(idx / COLS);
 
     cur_dir = next_dir;
+    if (queued_valid) {             /* second queued turn becomes the pending one */
+        next_dir     = queued_dir;
+        queued_valid = 0u;
+    }
     nc = hc;
     nr = hr;
 
@@ -727,7 +826,7 @@ static uint8_t snake_step(void)
     idx = tail_idx;
     for (i = 0; i < snake_len; i++) {
         if (body[idx] == npos) {
-            if (!(i == 0u && !ate)) return 2;
+            if (!(i == 0u && !ate)) return 4;
         }
         idx = (uint8_t)((idx + 1u) % MAX_LEN);
     }
@@ -765,11 +864,12 @@ static uint8_t snake_step(void)
     return ate;
 }
 
-static void game_over(uint8_t win)
+static void game_over(uint8_t reason)
 {
-    won = win;
+    won = (uint8_t)(reason == 3u);
     page = PG_OVER;
     banner_on = 0;
+    queued_valid = 0;
 
     if (score > hi_score) {
         hi_score = score;
@@ -854,7 +954,7 @@ void main(void)
     main_sel   = 0;
     rng_seed();
 
-    beep(TONE_MID, 25);
+    click(25);
 
     draw_main();
     OLED_Flush();
@@ -880,14 +980,14 @@ void main(void)
                 /* Nokia softkeys: centre OK = Select, RA1 = Back (unused here) */
                 if (ev == KEY_UP) {
                     main_sel = (uint8_t)((main_sel + 3u) & 3u);
-                    beep(TONE_MID, 8);
+                    click(8);
                     redraw = 1;
                 } else if (ev == KEY_DOWN) {
                     main_sel = (uint8_t)((main_sel + 1u) & 3u);
-                    beep(TONE_MID, 8);
+                    click(8);
                     redraw = 1;
                 } else if (ev == KEY_PREV) {
-                    beep(TONE_MID, 12);
+                    click(12);
                     if (main_sel == 0u) {
                         enter_ready();
                     } else if (main_sel == 1u) {
@@ -908,11 +1008,11 @@ void main(void)
             case PG_LEVEL:
                 if (ev == KEY_UP) {
                     level_sel = (uint8_t)((level_sel + 2u) % 3u);
-                    beep(TONE_MID, 8);
+                    click(8);
                     redraw = 1;
                 } else if (ev == KEY_DOWN) {
                     level_sel = (uint8_t)((level_sel + 1u) % 3u);
-                    beep(TONE_MID, 8);
+                    click(8);
                     redraw = 1;
                 } else if (ev == KEY_PREV) {            /* Select */
                     difficulty = (diff_t)level_sel;
@@ -920,7 +1020,7 @@ void main(void)
                     redraw = 1;
                 } else if (ev == KEY_NEXT) {            /* Back */
                     page = PG_MAIN;
-                    beep(TONE_MID, 12);
+                    click(12);
                     redraw = 1;
                 }
                 break;
@@ -929,7 +1029,7 @@ void main(void)
             case PG_HELP:
                 if (ev == KEY_PREV || ev == KEY_NEXT) { /* Back (either softkey) */
                     page = PG_MAIN;
-                    beep(TONE_MID, 12);
+                    click(12);
                     redraw = 1;
                 }
                 break;
@@ -938,6 +1038,7 @@ void main(void)
                 if (ev == KEY_PREV || ev == KEY_NEXT) { /* Skip countdown */
                     start_game();
                     beep(TONE_HI, 40);
+                    motor_pulse(25);
                     next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                     redraw = 1;
                 }
@@ -945,19 +1046,23 @@ void main(void)
 
             case PG_PLAY:
                 if (is_dir) {
-                    /* reject a direct reversal; anything else becomes the
-                     * direction used on the next step */
-                    if (!((cur_dir == DIR_UP    && d == DIR_DOWN)  ||
-                          (cur_dir == DIR_DOWN  && d == DIR_UP)    ||
-                          (cur_dir == DIR_LEFT  && d == DIR_RIGHT) ||
-                          (cur_dir == DIR_RIGHT && d == DIR_LEFT))) {
-                        next_dir = d;
+                    /* Turns are queued two deep.  The first press fills
+                     * next_dir (the turn used on the coming step); a second
+                     * press arriving before that step waits in queued_dir, so
+                     * "up then left" in quick succession is not lost at speed.
+                     * Each turn is checked against the turn before it, never
+                     * against the direction the snake is already leaving. */
+                    if (next_dir == cur_dir) {
+                        if (dir_ok(cur_dir, d)) next_dir = d;
+                    } else if (d != next_dir && dir_ok(next_dir, d)) {
+                        queued_dir   = d;
+                        queued_valid = 1u;
                     }
                 } else if (ev == KEY_PREV || ev == KEY_NEXT) {
                     pause_sel = 0;
                     page = PG_PAUSE;
                     banner_on = 0;
-                    beep(TONE_MID, 15);
+                    click(15);
                     redraw = 1;
                 }
                 break;
@@ -965,16 +1070,16 @@ void main(void)
             case PG_PAUSE:
                 if (ev == KEY_UP) {
                     pause_sel = (uint8_t)((pause_sel + 2u) % 3u);
-                    beep(TONE_MID, 8);
+                    click(8);
                     redraw = 1;
                 } else if (ev == KEY_DOWN) {
                     pause_sel = (uint8_t)((pause_sel + 1u) % 3u);
-                    beep(TONE_MID, 8);
+                    click(8);
                     redraw = 1;
                 } else if (ev == KEY_PREV) {            /* Select */
                     if (pause_sel == 0u) {              /* Continue */
                         page = PG_PLAY;
-                        beep(TONE_MID, 12);
+                        click(12);
                         next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                     } else if (pause_sel == 1u) {       /* Restart */
                         enter_ready();
@@ -984,7 +1089,7 @@ void main(void)
                     redraw = 1;
                 } else if (ev == KEY_NEXT) {            /* Back = continue */
                     page = PG_PLAY;
-                    beep(TONE_MID, 10);
+                    click(10);
                     next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                     redraw = 1;
                 }
@@ -1012,10 +1117,12 @@ void main(void)
             if (ready_count > 1u) {
                 ready_count--;
                 beep(TONE_HI, 20);
+                motor_pulse(12);
                 ready_deadline = (uint16_t)(tick_now() + ms_to_ticks(700u));
             } else {
                 start_game();
                 beep(TONE_HI, 45);
+                motor_pulse(25);
                 next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
             }
             redraw = 1;
@@ -1029,20 +1136,30 @@ void main(void)
                 if (leveled_up) {
                     beep(TONE_MID, 25);
                     beep(TONE_HI, 40);
+                    motor_pulse(60);                /* firmer buzz for a level-up */
                     /* open the toast window now, so it is drawn for 0.5 s */
                     level_banner_until = (uint16_t)(tick_now() + ms_to_ticks(500u));
                     banner_on = 1;
                 } else {
                     beep(TONE_HI, 25);
+                    motor_pulse(18);
                 }
                 next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                 redraw = 1;
             } else if (r >= 2u) {
-                game_over((uint8_t)(r == 3u));
-                draw_over();                        /* result page first ... */
+                death_flash();                      /* blink the head cell ... */
+                game_over(r);
+                draw_over();                        /* ... then the result page */
                 OLED_Flush();
-                beep(TONE_LOW, 90);                 /* ... then the jingle */
-                beep(TONE_BASS, 240);
+                motor_pulse(190);                   /* crash buzz ... */
+                if (new_record) {
+                    beep(TONE_HI, 45);              /* ... bright record jingle */
+                    beep(TONE_MID, 70);
+                    motor_pattern(3, 45, 50);       /* ... plus two extra pulses */
+                } else {
+                    beep(TONE_LOW, 70);             /* ... dark crash jingle */
+                    beep(TONE_BASS, 120);
+                }
                 while (Keys_GetEvent(&ev)) { }      /* drop presses made during it */
                 redraw = 0;
             } else {
@@ -1078,6 +1195,8 @@ void main(void)
             }
             OLED_Flush();
         }
+
+        motor_poll(tick_now());
 
         if ((int16_t)(tick_now() - led_deadline) >= 0) {
             LATA4 = !LATA4;

@@ -29,26 +29,39 @@ ai-mika/
 │   ├── hardware.md           板卡硬件速查：引脚、I²C 地址、电源、U3/X5/C44 勘误、ICSP 接线、黑屏排查
 │   └── toolchain.md          环境准备、两种编译/烧录方式、常见报错对照
 └── games/
-    └── ai-mika-snake/        贪吃蛇（诺基亚 3310 单色菜单风格）— 独立工程，看它的 README
+    ├── ai-mika-snake/        贪吃蛇（诺基亚 3310 单色菜单风格）— 独立工程，看它的 README
+    └── ai-mika-tilt-maze/    倾斜迷宫（IMU 倾斜滚球 + 光感开门，掌机街机风）— 独立工程
 ```
 
 ## 项目清单
 
 | 路径 | 类型 | 内容 | 状态 |
 |---|---|---|---|
-| [`games/ai-mika-snake`](games/ai-mika-snake/README.md) | 游戏 | 贪吃蛇：主菜单/难度选择/最高分存档/暂停与结算菜单；U3 喇叭音效 | ✅ 可用 |
+| [`games/ai-mika-snake`](games/ai-mika-snake/README.md) | 游戏 | 贪吃蛇：主菜单/难度选择/最高分存档/暂停与结算菜单；U3 喇叭音效 + RB5 马达震动（吃果子/升级/撞车/新纪录）、双转向缓冲、撞车闪烁 | ✅ 可用 |
+| [`games/ai-mika-tilt-maze`](games/ai-mika-tilt-maze/README.md) | 游戏 | 倾斜迷宫：QMI8658B 加速度计倾斜滚球 + RPR-0521RS 光感遮手开闸门；6 关 / 3 档难度 / 倒计时 / 最高分存档；马达与喇叭反馈 | ✅ 可用 |
 | `labs/` | 外设实验 | 11 个 OLED + I²C 外设实验工程（温湿度、RTC、IMU、光感、功率、EEPROM、SRAM 等） | 规划中 |
 | `tools/` | 工具 | 资源整理脚本、环境自检脚本等 | 规划中 |
 
 > 新增工程时，在上表登记一行即可。
 
-## 快速开始（以贪吃蛇为例）
+## 玩法速览
+
+| | 贪吃蛇（`games/ai-mika-snake`） | 倾斜迷宫（`games/ai-mika-tilt-maze`） |
+|---|---|---|
+| 目标 | 吃果子变长，别撞墙也别咬到自己；吃满全屏 `YOU WIN!` | 倾斜滚球，吃完本关所有宝石后滚到小旗过关，共 6 关 |
+| 主要操作 | 摇杆转向（支持连按两下，第二下在下一步生效） | 倾斜板子（QMI8658B 加速度计）；摇杆方向键也能推球（备用） |
+| 其它按键 | OK / RA1 暂停；菜单里 OK = `Select`、RA1 = `Back` | OK = `SELECT`、RA1 = `Back`；暂停菜单里有 `RE-ZERO TILT` 重新取零位 |
+| 特色 | U3 喇叭音效 + RB5 马达震动（吃 18 ms、升级 60 ms、撞车 190 ms、新纪录 3 下）、撞车闪烁、每档难度独立最高分 | 第 3 关起**手遮光感（OPT1，0x38）**开闸门；每关开局平放 650 ms 校准零位；每档难度独立最高分 |
+
+每页底部都有软键提示（`Select`/`Back`、`[OK] SELECT`/`[RA1] BACK`），照着按就行。各页面、难度表、EEPROM 地址和可改参数见每个工程自己的 `README.md`。
+
+## 快速开始
 
 1. 装好环境：VS Code + **MPLAB Extension Pack**、**XC8 v4.00**、**PIC18F-Q_DFP**（步骤见 [docs/toolchain.md](docs/toolchain.md)）。
-2. VS Code 打开 **`games/ai-mika-snake`** 这个文件夹（不是仓库根目录）。
+2. VS Code 打开要玩的游戏文件夹，例如 **`games/ai-mika-snake`** 或 **`games/ai-mika-tilt-maze`**（不是仓库根目录）。
 3. 左侧 MPLAB 面板确认 `WXM_Demo` → `Tool: Snap`、`Toolchain: xc8@4.00`，执行「清理后再构建」。
 4. 板子插 Type-C 上电、Snap 接 J5，`Ctrl+Shift+P` → `program` → **MPLAB: 编程设备**。
-5. 烧完把 Type-C 和 Snap USB 都拔掉等两秒再上电，出现 `SNAKE` 主菜单。
+5. 烧完把 Type-C 和 Snap USB 都拔掉等两秒再上电，出现游戏主菜单（`SNAKE` 或 `TILT MAZE`）。
 
 不想用 VS Code 也可纯命令行（工程根目录）：`cmake --preset default && cmake --build _build/WXM_Demo/default`。
 
