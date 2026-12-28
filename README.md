@@ -1,74 +1,79 @@
-# AI 米卡仓库（ai-mika）
+# AI Mika Repo (ai-mika)
 
-**AI米卡开发板**（CN2710，兼容 PIC18F27Q10）相关的工程、游戏、实验与文档合集。每个工程都是独立、自包含的：进去看它的 `README.md`，按里边的步骤编译烧录即可。
+**English** | [简体中文](README.zh-CN.md)
 
-## 板卡速览
+A collection of projects, games, labs and docs for the **AI Mika development board** (CN2710, compatible with PIC18F27Q10). Every project is standalone and self-contained: open its folder, read its `README.md`, and follow the steps to build and flash.
 
-| 项 | 说明 |
+> Detailed board and toolchain docs (`docs/`) and per-project READMEs are currently written in Chinese; the English homepage gives the overview and quick start.
+
+## Board at a glance
+
+| Item | Details |
 |---|---|
-| 主控 | CN2710（与 Microchip PIC18F27Q10 软硬件 100% 兼容），内部 64 MHz 振荡器，Flash 128 KB |
-| 显示 | 0.95 寸 128×64 OLED（SSD1315，I²C 0x3C），I²C 总线 RC3=SCL / RC4=SDA，复位 RC5 |
-| 输入 | 5 向摇杆 NAV1（上 RA7 / 下 RA6 / 左 RC1 / 右 RC0 / 中心 OK = RB4）；RA1 键；旋转编码器 EN1 |
-| 音频 | U3（CN34152A）功放推喇叭 SP2（PWM3 → RA3）；RC2 蜂鸣器 |
-| 存储 | 24C128 EEPROM（I²C 0x50）、23LC1024 SRAM（SPI） |
-| 传感器 | CN75 温度 0x49、SHT40 温湿度 0x44、QMI8658B IMU 0x6B、RPR-0521RS 光感 0x38、PAC1954 功率 0x20、MCP79410 RTC 0x6F/0x57 |
-| 下载器 | MPLAB Snap（ICSP，接板子 J5 前 5 针，1→1）；**Snap 不给目标板供电**，板子必须单独插 Type-C |
+| MCU | CN2710 (100% software/hardware compatible with Microchip PIC18F27Q10), internal 64 MHz oscillator, 128 KB Flash |
+| Display | 0.95" 128×64 OLED (SSD1315, I²C 0x3C); I²C bus RC3=SCL / RC4=SDA, reset RC5 |
+| Input | 5-way joystick NAV1 (UP RA7 / DOWN RA6 / LEFT RC1 / RIGHT RC0 / center OK = RB4); RA1 button; rotary encoder EN1 |
+| Audio | U3 (CN34152A) amplifier driving speaker SP2 (PWM3 → RA3); RC2 buzzer |
+| Storage | 24C128 EEPROM (I²C 0x50), 23LC1024 SRAM (SPI) |
+| Sensors | CN75 temp 0x49, SHT40 temp/humidity 0x44, QMI8658B IMU 0x6B, RPR-0521RS light 0x38, PAC1954 power monitor 0x20, MCP79410 RTC 0x6F/0x57 |
+| Programmer | MPLAB Snap (ICSP, first 5 pins of J5, 1→1). **Snap does not power the target** — power the board separately over USB Type-C |
 
-⚠️ 硬件勘误：早期批次的 **X5 把 U3 的 VOUTB 短到地**，会导致 U3 发烫甚至拖垮电源（OLED 黑屏）。正确状态与排查见 [docs/hardware.md](docs/hardware.md) 的「U3 / X5 / C44 勘误」一节。
+⚠️ Hardware errata: on early boards **X5 shorts U3's VOUTB to GND**, making U3 overheat and possibly drag down the power rails (black OLED). See the "U3 / X5 / C44 errata" section in [docs/hardware.md](docs/hardware.md) for the correct configuration and troubleshooting.
 
-## 仓库结构
+## Repository layout
 
 ```text
 ai-mika/
-├── README.md                 本文件
+├── README.md                 English homepage (this file)
+├── README.zh-CN.md           Chinese README
 ├── .gitignore
-├── docs/
-│   ├── hardware.md           板卡硬件速查：引脚、I²C 地址、电源、U3/X5/C44 勘误、ICSP 接线、黑屏排查
-│   └── toolchain.md          环境准备、两种编译/烧录方式、常见报错对照
+├── docs/                     (written in Chinese)
+│   ├── hardware.md           pinout, I²C addresses, power rails, U3/X5/C44 errata, ICSP wiring, black-screen checklist
+│   └── toolchain.md          environment setup, two build/flash workflows, common error reference
 └── games/
-    └── ai-mika-snake/        贪吃蛇（诺基亚 3310 单色菜单风格）— 独立工程，看它的 README
+    └── ai-mika-snake/        Snake (Nokia 3310 monochrome menu style) — standalone project, see its README
 ```
 
-## 项目清单
+## Projects
 
-| 路径 | 类型 | 内容 | 状态 |
+| Path | Type | Description | Status |
 |---|---|---|---|
-| [`games/ai-mika-snake`](games/ai-mika-snake/README.md) | 游戏 | 贪吃蛇：主菜单/难度选择/最高分存档/暂停与结算菜单；U3 喇叭音效 | ✅ 可用 |
-| `labs/` | 外设实验 | 11 个 OLED + I²C 外设实验工程（温湿度、RTC、IMU、光感、功率、EEPROM、SRAM 等） | 规划中 |
-| `tools/` | 工具 | 资源整理脚本、环境自检脚本等 | 规划中 |
+| [`games/ai-mika-snake`](games/ai-mika-snake/README.md) | Game | Snake: main menu / difficulty select / high-score storage / pause & result menus; U3 speaker sound effects | ✅ Ready |
+| `labs/` | Peripheral labs | 11 OLED + I²C peripheral projects (temp/humidity, RTC, IMU, light, power monitor, EEPROM, SRAM, …) | Planned |
+| `tools/` | Tools | Asset download scripts, environment self-check, etc. | Planned |
 
-> 新增工程时，在上表登记一行即可。
+> When adding a project, add a row to this table.
 
-## 快速开始（以贪吃蛇为例）
+## Quick start (Snake)
 
-1. 装好环境：VS Code + **MPLAB Extension Pack**、**XC8 v4.00**、**PIC18F-Q_DFP**（步骤见 [docs/toolchain.md](docs/toolchain.md)）。
-2. VS Code 打开 **`games/ai-mika-snake`** 这个文件夹（不是仓库根目录）。
-3. 左侧 MPLAB 面板确认 `WXM_Demo` → `Tool: Snap`、`Toolchain: xc8@4.00`，执行「清理后再构建」。
-4. 板子插 Type-C 上电、Snap 接 J5，`Ctrl+Shift+P` → `program` → **MPLAB: 编程设备**。
-5. 烧完把 Type-C 和 Snap USB 都拔掉等两秒再上电，出现 `SNAKE` 主菜单。
+1. Install the toolchain: VS Code + **MPLAB Extension Pack**, **XC8 v4.00**, **PIC18F-Q_DFP** (steps in [docs/toolchain.md](docs/toolchain.md)).
+2. Open the **`games/ai-mika-snake`** folder in VS Code (not the repository root).
+3. In the MPLAB panel confirm `WXM_Demo` → `Tool: Snap`, `Toolchain: xc8@4.00`, then run "Clean and Build".
+4. Power the board over USB Type-C, wire Snap to J5, then `Ctrl+Shift+P` → `program` → **MPLAB: Program Device**.
+5. After flashing, unplug both Type-C and the Snap USB, wait two seconds, then power up again — the `SNAKE` main menu appears.
 
-不想用 VS Code 也可纯命令行（工程根目录）：`cmake --preset default && cmake --build _build/WXM_Demo/default`。
+Prefer the command line? From the project folder: `cmake --preset default && cmake --build _build/WXM_Demo/default`.
 
-## 新增一个工程怎么放
+## Adding a new project
 
-- 一个工程一个独立目录，放在对应分类下（`games/<name>/`、`labs/<name>/`、`tools/<name>/`），目录名用小写连字符。
-- 工程目录自带：源码、`README.md`（用途 / 接线 / 按键 / 预期现象 / 改动点）、`.vscode/` 与 `cmake/` 构建配置、`.gitignore`。可以直接复制 `games/ai-mika-snake` 当模板再改。
-- **不要提交** `_build/`、`out/`、`.vscode/*.mplab-local.json`（本机 Snap 序列号），根目录 `.gitignore` 已覆盖。
-- **任何工程根目录都不要放额外的 `.hex`**：MPLAB 扩展会把根目录 hex 并进 hexmate 合并步骤，导致 `data conflicts` 链接失败。预编译固件请作为 GitHub Release 附件，或放在被忽略的 `out/` 里。
-- 工程内部 CMake 名沿用原厂 `WXM_Demo` 没关系；目录名随便改。若要用 VS Code 的 MPLAB 扩展，注意**一次只打开一个工程文件夹**。
+- One project per directory under its category: `games/<name>/`, `labs/<name>/`, `tools/<name>/` (lowercase, hyphenated).
+- Each project ships its own sources, `README.md` (purpose / wiring / controls / expected behavior / tuning points), `.vscode/` and `cmake/` build config, and `.gitignore`. Easiest: copy `games/ai-mika-snake` as a template and adapt it.
+- **Do not commit** `_build/`, `out/`, or `.vscode/*.mplab-local.json` (local Snap serial). The root `.gitignore` already covers them.
+- **Never put extra `.hex` files in a project root**: the MPLAB extension merges root-level hex files through hexmate and fails with `data conflicts`. Attach prebuilt firmware to a GitHub Release, or keep it in the ignored `out/`.
+- Keeping the original CMake project name `WXM_Demo` is fine; the directory name can be anything. With the MPLAB extension, open **one project folder at a time**.
 
-## 常用 Git 命令
+## Handy Git commands (first publish)
 
 ```bash
 git init
 git add .
 git commit -m "feat: add ai-mika repo with snake game"
 git branch -M main
-git remote add origin https://github.com/<你的用户名>/ai-mika.git
+git remote add origin https://github.com/<your-name>/ai-mika.git
 git push -u origin main
 ```
 
-## 致谢与声明
+## Credits & disclaimer
 
-- 驱动层（OLED / 按键 / I²C / PWM / EEPROM / 编码器）来自威芯米 AI米卡 官方 `WXM_Demo` 例程，版权归原作者；仓库内各工程只做了裁剪与扩展。
-- 各游戏/实验的逻辑与界面为本仓库新增。仅供学习交流使用。
+- The driver layer (OLED / keys / I²C / PWM / EEPROM / encoder) comes from Wei Xin Semi's official AI Mika `WXM_Demo` example; copyright belongs to the original authors. Projects in this repo only trim and extend it.
+- Game/lab logic and UI are new in this repository. For learning and exchange only.
