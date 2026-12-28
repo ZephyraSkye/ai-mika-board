@@ -1,0 +1,8 @@
+# build outputs
+_build/
+out/
+
+# MPLAB / VS Code local state
+.vscode/*.mplab-local.json
+*.log
+*.tmp
