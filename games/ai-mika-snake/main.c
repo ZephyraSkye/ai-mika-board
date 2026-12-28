@@ -125,7 +125,8 @@ static uint8_t  pause_sel;
 static uint8_t  ready_count;        /* 3, 2, 1 on the READY page */
 static uint16_t ready_deadline;
 static uint16_t next_step;          /* tick deadline of the next snake step */
-static uint16_t level_banner_until; /* "LEVEL n" toast while now < this (0.5 s) */
+static uint16_t level_banner_until; /* tick deadline of the LEVEL toast (0.5 s) */
+static uint8_t  banner_on;          /* 1 = draw the LEVEL toast (never compare 0!) */
 
 /*------- System tick (same measured Timer0 scheme as the factory demo) -------*/
 
@@ -554,8 +555,8 @@ static void draw_play(void)
 
     draw_snake();
 
-    /* level-up toast: inverse bar "LEVEL n" for 0.5 s */
-    if ((int16_t)(tick_now() - level_banner_until) < 0) {
+    /* level-up toast: inverse bar "LEVEL n", shown while banner_on == 1 */
+    if (banner_on) {
         char tb[10];
 
         tb[0] = 'L'; tb[1] = 'E'; tb[2] = 'V'; tb[3] = 'E'; tb[4] = 'L'; tb[5] = ' ';
@@ -668,8 +669,9 @@ static void enter_ready(void)
 
     page         = PG_READY;
     ready_count  = 3;
-    ready_deadline = (uint16_t)(tick_now() + ms_to_ticks(700u));
+    banner_on    = 0;
     beep(TONE_MID, 20);
+    ready_deadline = (uint16_t)(tick_now() + ms_to_ticks(700u));
 }
 
 static void start_game(void)
@@ -687,6 +689,7 @@ static void start_game(void)
     cur_dir  = DIR_RIGHT;
     next_dir = DIR_RIGHT;
     page     = PG_PLAY;
+    banner_on = 0;                  /* must be a flag: 0 is not a valid deadline */
 
     rng_seed();
     place_food();
@@ -744,14 +747,15 @@ static uint8_t snake_step(void)
         snake_len++;
         if (snake_len >= MAX_LEN) return 3;
 
-        /* one level every 5 apples, capped at L9; toast stays 0.5 s */
+        /* one level every 5 apples, capped at L9. main() opens the 0.5 s
+         * "LEVEL n" toast window once the level-up jingle has finished, so
+         * the toast is on screen for the full 0.5 s and no longer. */
         {
             uint8_t nl = (uint8_t)(eaten / 5u + 1u);
             if (nl > 9u) nl = 9u;
             if (nl > level) {
                 level = nl;
                 leveled_up = 1;
-                level_banner_until = (uint16_t)(tick_now() + ms_to_ticks(500u));
             }
         }
 
@@ -765,6 +769,7 @@ static void game_over(uint8_t win)
 {
     won = win;
     page = PG_OVER;
+    banner_on = 0;
 
     if (score > hi_score) {
         hi_score = score;
@@ -774,8 +779,7 @@ static void game_over(uint8_t win)
         new_record = 0;
     }
 
-    beep(TONE_LOW, 90);
-    beep(TONE_BASS, 240);
+    /* the jingle is played by main() once the result page is on screen */
 }
 
 /*------- Entry point -------*/
@@ -934,6 +938,7 @@ void main(void)
                 if (ev == KEY_PREV || ev == KEY_NEXT) { /* Skip countdown */
                     start_game();
                     beep(TONE_HI, 40);
+                    next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                     redraw = 1;
                 }
                 break;
@@ -951,6 +956,7 @@ void main(void)
                 } else if (ev == KEY_PREV || ev == KEY_NEXT) {
                     pause_sel = 0;
                     page = PG_PAUSE;
+                    banner_on = 0;
                     beep(TONE_MID, 15);
                     redraw = 1;
                 }
@@ -968,8 +974,8 @@ void main(void)
                 } else if (ev == KEY_PREV) {            /* Select */
                     if (pause_sel == 0u) {              /* Continue */
                         page = PG_PLAY;
-                        next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                         beep(TONE_MID, 12);
+                        next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                     } else if (pause_sel == 1u) {       /* Restart */
                         enter_ready();
                     } else {                            /* Main Menu */
@@ -978,8 +984,8 @@ void main(void)
                     redraw = 1;
                 } else if (ev == KEY_NEXT) {            /* Back = continue */
                     page = PG_PLAY;
-                    next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                     beep(TONE_MID, 10);
+                    next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
                     redraw = 1;
                 }
                 break;
@@ -1006,10 +1012,11 @@ void main(void)
             if (ready_count > 1u) {
                 ready_count--;
                 beep(TONE_HI, 20);
-                ready_deadline = (uint16_t)(now + ms_to_ticks(700u));
+                ready_deadline = (uint16_t)(tick_now() + ms_to_ticks(700u));
             } else {
                 start_game();
                 beep(TONE_HI, 45);
+                next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
             }
             redraw = 1;
         }
@@ -1022,17 +1029,40 @@ void main(void)
                 if (leveled_up) {
                     beep(TONE_MID, 25);
                     beep(TONE_HI, 40);
+                    /* open the toast window now, so it is drawn for 0.5 s */
+                    level_banner_until = (uint16_t)(tick_now() + ms_to_ticks(500u));
+                    banner_on = 1;
                 } else {
                     beep(TONE_HI, 25);
                 }
                 next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
+                redraw = 1;
             } else if (r >= 2u) {
                 game_over((uint8_t)(r == 3u));
-                while (Keys_GetEvent(&ev)) { }      /* presses during the jingle */
+                draw_over();                        /* result page first ... */
+                OLED_Flush();
+                beep(TONE_LOW, 90);                 /* ... then the jingle */
+                beep(TONE_BASS, 240);
+                while (Keys_GetEvent(&ev)) { }      /* drop presses made during it */
+                redraw = 0;
             } else {
                 next_step = (uint16_t)(tick_now() + ms_to_ticks(step_ms()));
+                redraw = 1;
             }
-            redraw = 1;
+        }
+
+        /* Hide the LEVEL toast the moment its 0.5 s expires instead of waiting
+         * for the next snake step to repaint the playfield. Only compare the
+         * deadline while banner_on is set: a fresh deadline is always at most
+         * 0.5 s ahead, far below the 16-bit tick wrap (~16.8 s), so the signed
+         * difference can never be misread. */
+        if (page == PG_PLAY) {
+            if (banner_on && (int16_t)(tick_now() - level_banner_until) >= 0) {
+                banner_on = 0;
+                redraw = 1;
+            }
+        } else {
+            banner_on = 0;
         }
 
         if (redraw) {
@@ -1049,9 +1079,9 @@ void main(void)
             OLED_Flush();
         }
 
-        if ((int16_t)(now - led_deadline) >= 0) {
+        if ((int16_t)(tick_now() - led_deadline) >= 0) {
             LATA4 = !LATA4;
-            led_deadline = (uint16_t)(now + ms_to_ticks(1000u));
+            led_deadline = (uint16_t)(tick_now() + ms_to_ticks(1000u));
         }
     }
 }
